@@ -9,6 +9,7 @@ from unittest import mock
 
 os.environ['CCD_HOME'] = tempfile.mkdtemp(prefix='cx-test-')  # never the real settings
 os.environ['CCD_TOKEN_STORE'] = 'file'
+os.environ['CCD_SELF_UPDATE'] = '0'  # never a real background update from a test
 os.environ.pop('CCD_DRY_RUN', None)
 _loader = SourceFileLoader('ccd', os.path.join(os.path.dirname(__file__), '..', 'ccd'))
 ccd = module_from_spec(spec_from_loader('ccd', _loader))
@@ -826,6 +827,95 @@ class ReviewFixes(Folders):
             self.assertEqual(out, want)
         self.assertEqual(ccd.codex_env('/x/d')['CCD_CODEX_MAIN'], ccd.CODEX_MAIN)
 
+
+class AfterAnUpdate(unittest.TestCase):
+    """ccd 1.0.6 updates itself in the background with the program only, never the links, so cx, cxm and cxr
+    arrive with the next chat start he types in a terminal instead: once, and never over a cx of someone else."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='cx-names-')
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.bin, self.prog = os.path.join(self.dir, 'bin'), os.path.join(self.dir, 'share', 'ccd')
+        os.makedirs(self.bin)
+        os.makedirs(os.path.dirname(self.prog))
+        open(self.prog, 'w').close()
+        for n in ('ccd', 'ccdm', 'ccdr'):  # what 1.0.6 put there
+            os.symlink(self.prog, os.path.join(self.bin, n))
+        for p in (mock.patch.object(ccd, 'PROGRAM', self.prog),
+                  mock.patch.object(ccd, 'NAMES', os.path.join(self.dir, 'names')),
+                  mock.patch.dict(os.environ, {'HOME': self.dir, 'PATH': self.bin + ':/usr/bin:/bin'})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def start(self, argv0, terminal=True):
+        err = io.StringIO()
+        err.isatty = lambda: terminal
+        with mock.patch.object(ccd.sys, 'argv', [argv0]), mock.patch.object(ccd.sys, 'stderr', err):
+            ccd.add_names()
+        return err.getvalue()
+
+    def linked(self):
+        return [n for n in ('cx', 'cxm', 'cxr') if os.path.islink(os.path.join(self.bin, n))]
+
+    def test_the_next_chat_start_adds_cx_cxm_and_cxr_and_says_so_once(self):
+        said = self.start(os.path.join(self.bin, 'ccd'))
+        for n in ('cx', 'cxm', 'cxr'):
+            self.assertEqual(os.readlink(os.path.join(self.bin, n)), self.prog)
+        self.assertIn('cx, cxm and cxr are here too', said)
+        self.assertEqual(self.start(os.path.join(self.bin, 'ccd')), '')
+
+    def test_a_link_he_deleted_is_not_made_again(self):
+        self.start(os.path.join(self.bin, 'ccd'))
+        os.unlink(os.path.join(self.bin, 'cx'))
+        self.assertEqual(self.start(os.path.join(self.bin, 'ccdm')), '')
+        self.assertFalse(os.path.lexists(os.path.join(self.bin, 'cx')))
+
+    def test_never_over_or_in_front_of_a_cx_of_someone_else(self):
+        tools = os.path.join(self.dir, 'tools')
+        os.makedirs(tools)
+        with open(os.path.join(tools, 'cx'), 'w') as f:
+            f.write('#!/bin/sh\n')
+        os.chmod(os.path.join(tools, 'cx'), 0o755)
+        with mock.patch.dict(os.environ, {'PATH': self.bin + ':' + tools}):  # their cx is later on PATH
+            self.assertEqual(self.start(os.path.join(self.bin, 'ccd')), '')
+        self.assertEqual(self.linked(), ['cxm', 'cxr'])
+
+    def test_only_from_a_link_on_path_typed_in_a_terminal(self):
+        self.start(self.prog)  # a wrapper running the program itself
+        self.start(os.path.join(self.bin, 'ccd'), terminal=False)  # a bot or a launchd job
+        repo = os.path.join(self.dir, 'repo-bin')
+        os.makedirs(repo)
+        os.symlink(self.prog, os.path.join(repo, 'ccd'))
+        self.start(os.path.join(repo, 'ccd'))  # a folder that is not on PATH
+        self.assertEqual(self.linked(), [])
+        self.assertEqual(os.listdir(repo), ['ccd'])
+
+    def test_an_alias_or_function_of_his_own_that_wins_is_named(self):
+        for own in ('alias cx="codex --yolo"\n', 'function cx {\n  codex --yolo\n}\n', 'cx() { codex; }\n'):
+            for n in ('cx', 'cxm', 'cxr'):
+                if os.path.lexists(os.path.join(self.bin, n)):
+                    os.unlink(os.path.join(self.bin, n))
+            if os.path.exists(ccd.NAMES):
+                os.unlink(ccd.NAMES)
+            with open(os.path.join(self.dir, '.zshrc'), 'w') as f:
+                f.write(own)
+            self.assertIn('~/.zshrc has its own cx', self.start(os.path.join(self.bin, 'ccd')), own)
+
+    def test_not_with_updates_switched_off(self):
+        with mock.patch.object(ccd, 'add_names') as names, mock.patch.dict(os.environ, {'CCD_SELF_UPDATE': '0'}):
+            ccd.self_update()
+        names.assert_not_called()
+
+    def test_a_codex_chat_start_checks_for_a_newer_ccd_too(self):
+        with mock.patch.object(ccd, 'self_update') as check, mock.patch.object(ccd, 'cx_main', return_value=0), \
+                mock.patch.object(ccd.sys, 'argv', ['cx']):
+            with self.assertRaises(SystemExit):
+                ccd.main()
+        check.assert_called_once()
+        with mock.patch.object(ccd, 'self_update') as check, mock.patch.object(ccd.sys, 'argv', ['cx', 'help']), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ccd.main()
+        check.assert_not_called()
 
 if __name__ == '__main__':
     unittest.main()

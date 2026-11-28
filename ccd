@@ -1726,11 +1726,15 @@ def cmd_uninstall(args):
             except subprocess.SubprocessError:
                 break
     for name in ('config.json', 'tokens.json', 'moves.log', 'config.json.tmp', 'tokens.json.tmp',
-                 'update-checked', 'updated', 'update.log'):
+                 'update-checked', 'updated', 'update.log', 'codex-chats.log', 'names'):
         try:
             os.unlink(os.path.join(HOME, name))
         except OSError:
             pass
+    try:
+        os.rmdir(CODEX_MOVING)  # empty unless a cx is moving a chat right now
+    except OSError:
+        pass
     try:
         os.rmdir(HOME)  # only if nothing else is in it
     except OSError:
@@ -1793,6 +1797,57 @@ def free_lock():
         pass
 
 
+NAMES = os.path.join(HOME, 'names')  # names add_names has already dealt with, one a line: never twice
+
+
+def add_names():
+    """A background update replaces only the program (never links: it may run from a bot or a launchd job), so the
+    names a newer ccd brings (cx, cxm and cxr in 1.1.0) get their link here instead: once, on a chat start typed in
+    a terminal, next to the link that was typed, if that folder is on PATH. A name that already finds a program
+    (someone else's cx anywhere on PATH) is left alone, and a link he deletes is not made again."""
+    me = sys.argv[0] if sys.argv else ''
+    here = os.path.dirname(os.path.abspath(me))
+    on_path = [os.path.realpath(d) for d in os.environ.get('PATH', '').split(':') if d]
+    if not (os.path.islink(me) and os.path.realpath(me) == os.path.realpath(PROGRAM)
+            and os.path.realpath(here) in on_path and sys.stderr.isatty()):
+        return
+    try:
+        with open(NAMES) as f:
+            done = set(f.read().split())
+    except OSError:
+        done = set()
+    made = []
+    for n in ('ccd', 'ccdm', 'ccdr', 'cx', 'cxm', 'cxr'):
+        if n in done:
+            continue
+        p = os.path.join(here, n)
+        if shutil.which(n) is None and not os.path.lexists(p):
+            try:
+                os.symlink(PROGRAM, p)
+                made.append(n)
+            except OSError:
+                continue  # a folder he can't write to: nothing made, tried again next time
+        done.add(n)
+    try:
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        with open(NAMES, 'w') as f:
+            f.write('\n'.join(sorted(done)) + '\n')
+    except OSError:
+        pass
+    if 'cx' in made:
+        line = 'ccd: cx, cxm and cxr are here too: ccd for Codex (cx help).'
+        for rc in ('~/.zshrc', '~/.bashrc', '~/.bash_profile', '~/.zprofile'):
+            try:
+                with open(os.path.expanduser(rc)) as f:
+                    text = f.read()
+            except OSError:
+                continue
+            if re.search(r'^\s*(alias\s+(cx|cxm|cxr)=|function\s+(cx|cxm|cxr)\b|(cx|cxm|cxr)\s*\(\))', text, re.M):
+                line += ' Your %s has its own cx, which wins: remove it to use this one.' % rc
+                break
+        print(line, file=sys.stderr)
+
+
 def self_update():
     """Like Claude Code: a chat start looks for a newer ccd at most once a day, in the background, and installs it
     for the next start, which says so once. The chat that starts now keeps the ccd it started with; nothing asks.
@@ -1809,6 +1864,7 @@ def self_update():
         return
     if os.path.realpath(__file__) != os.path.realpath(PROGRAM):  # a copy run from elsewhere (a checkout) never would
         return
+    add_names()  # after an update in the background: the names it couldn't link
     try:
         if time.time() - os.path.getmtime(CHECKED) < CHECK_EVERY:
             return
@@ -2904,6 +2960,7 @@ def main():
     if called in ('cx', 'cxm', 'cxr'):  # the same program for Codex
         if args[:1] and args[0] in CX_COMMANDS:
             sys.exit(CX_COMMANDS[args[0]](args[1:]) or 0)
+        self_update()  # a Codex chat start checks for a newer ccd too
         sys.exit(cx_main(called, args) or 0)
     if args[:1] and args[0] in COMMANDS:
         sys.exit(COMMANDS[args[0]](args[1:]) or 0)
