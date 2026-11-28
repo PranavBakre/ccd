@@ -2,7 +2,7 @@
 file), `ccd remove`, `ccd accounts`, the first-run screen without a terminal, reading the token off the sign-in
 screen, and the ccdm / ccdr names. No network, no real tokens, never touches the real Keychain or starts claude.
 Run: python3 -I tests/test_accounts.py"""
-import io, json, os, stat, sys, tempfile, unittest
+import io, json, os, stat, sys, tempfile, time, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -11,6 +11,7 @@ from unittest import mock
 SANDBOX = tempfile.mkdtemp(prefix='ccd-test-')
 os.environ['CCD_HOME'] = os.path.join(SANDBOX, 'config')  # before loading: where settings and tokens go
 os.environ['CCD_TOKEN_STORE'] = 'file'
+os.environ['CCD_SELF_UPDATE'] = '0'  # never a real background update from a test; the SelfUpdate tests switch it on
 _loader = SourceFileLoader('ccd_accounts', os.path.join(os.path.dirname(__file__), '..', 'ccd'))
 ccd = module_from_spec(spec_from_loader('ccd_accounts', _loader))
 _loader.exec_module(ccd)
@@ -194,6 +195,18 @@ class Remove(Clean):
         self.assertIn('Yours: Work', said)
         self.assertEqual(len(ccd.added()), 1)
 
+    def test_remove_takes_the_name_as_typed_or_as_listed_with_its_plan(self):
+        self.add(TOKEN, 'Work', '200')
+        code, said = self.remove('Work ($200)')
+        self.assertEqual(code, 0)
+        self.assertIn('removed Work ($200)', said)
+        self.assertEqual(ccd.added(), [])
+
+    def test_a_dollar_sign_that_is_not_a_price_still_gets_the_plan(self):
+        self.assertEqual(ccd.named('$ave', 100), '$ave ($100)')
+        self.assertEqual(ccd.named("Kumar's account ($200)", 200), "Kumar's account ($200)")
+        self.assertEqual(ccd.named('Work', None), 'Work')
+
     def test_the_claude_code_login_is_not_ccds_to_remove(self):
         code, said = self.remove('main')
         self.assertIn('/logout', said)
@@ -279,6 +292,31 @@ class Screens(Clean):
         self.assertNotIn('\x1b', out.getvalue())
         self.assertIn('Work', out.getvalue())
         self.assertIn('revoked', out.getvalue())
+
+    def test_the_plan_picked_at_add_shows_next_to_the_name(self):
+        self.add(TOKEN, 'Work', '200')
+        self.assertEqual(ccd.added(), [('work', 'Work', 200)])  # kept as typed; the plan is shown, not stored in it
+        with mock.patch.object(ccd, 'login', return_value=None):
+            self.assertEqual([a['label'] for a in ccd.accounts()], ['Work ($200)'])
+        out = io.StringIO()
+        with mock.patch.object(ccd, 'login', return_value=None), \
+             mock.patch.object(ccd, 'ping', side_effect=answering()), redirect_stdout(out), \
+             mock.patch.object(ccd, 'PLAIN', False):
+            ccd.cmd_accounts([])
+        self.assertIn('Work ($200)', out.getvalue())
+
+    def test_a_name_that_already_says_its_plan_is_not_tagged_twice_and_no_plan_means_no_tag(self):
+        ccd.save_settings({'accounts': [{'key': 'k', 'label': "Kumar's account ($200)", 'plan': 200},
+                                        {'key': 'n', 'label': 'No plan'}]})
+        ccd.token_put('k', TOKEN)
+        ccd.token_put('n', OTHER)
+        with mock.patch.object(ccd, 'login', return_value=None):
+            self.assertEqual([a['label'] for a in ccd.accounts()], ["Kumar's account ($200)", 'No plan'])
+
+    def test_adding_says_the_plan_too(self):
+        code, said = self.add(TOKEN, 'Work', '100')
+        self.assertEqual(code, 0)
+        self.assertIn('added Work ($100)', said)
 
     def test_listing_lines_never_pass_the_window_edge(self):
         accts = [dict(key='a', label='A very long account name that goes on and on ' * 2, five=0.4, week=0.9,
@@ -372,6 +410,41 @@ class ExpiredLoginTwin(unittest.TestCase):
         self.assertEqual(self.keys(self.accts('org-t', answered=False), 'org-t'), ['main', 'team'])
         self.assertEqual(self.keys(self.accts('org-t'), None), ['main', 'team'])
 
+    def test_an_expired_login_of_a_switched_off_accounts_organisation_is_dropped(self):
+        # 27 Nov 2026: Claude Code switched off for an account mid-chat. Its check fails but still names the
+        # organisation; the login of that organisation could not go on either, and must not catch the moved chat.
+        accts = self.accts('org-t', answered=False)
+        accts[1].update(error='its organisation has switched Claude Code off', off=True, org='org-t')
+        self.assertEqual(self.keys(accts, 'org-t'), ['team'])
+        self.assertEqual(self.keys(accts, 'org-x'), ['main', 'team'])
+
+    def test_a_chat_moved_off_a_switched_off_account_never_lands_on_its_expired_twin(self):
+        me = dict(key='main', label='Your login', token='x', expired=True, plan=200)
+        off = dict(key='ultra', label='Ultra', token=TOKEN, plan=200)
+        full = dict(key='kumar', label='Kumar', token=TOKEN, plan=200)
+
+        def ping(a):
+            if a['key'] == 'ultra':
+                return dict(a, error='its organisation has switched Claude Code off', off=True, org='org-u')
+            if a['key'] == 'kumar':
+                return dict(a, five=0.0, week=0.64, blocked=False, org='org-k')
+            return dict(a, five=0.0, week=0.0, blocked=False, unchecked=True)
+        with mock.patch.object(ccd, 'accounts', return_value=[me, off, full]), mock.patch.object(ccd, 'ping', side_effect=ping), \
+             mock.patch.object(ccd, 'login_org', return_value='org-u'):
+            to = ccd.room_elsewhere('ultra')
+        self.assertEqual(to['key'], 'kumar')  # before: 'main' (half full by default beat Kumar's 36% left)
+
+    def test_a_switched_off_refusal_keeps_the_organisation_it_names(self):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs['anthropic-organization-id'] = 'org-u'
+        body = json.dumps({'error': {'details': {'error_code': 'oauth_not_allowed_for_organization'}}}).encode()
+        no = ccd.urllib.error.HTTPError(ccd.API, 403, 'Forbidden', hdrs, io.BytesIO(body))
+        with mock.patch.object(ccd.urllib.request, 'urlopen', side_effect=no):
+            a = ccd.ping(dict(key='ultra', label='Ultra', token=TOKEN))
+        self.assertEqual((a['off'], a['org'], 'five' in a), (True, 'org-u', False))
+        self.assertIn('switched Claude Code off', a['error'])
+
     def test_a_login_that_has_not_expired_is_left_to_the_usual_merge(self):
         accts = self.accts('org-t')
         accts[0].pop('unchecked')
@@ -457,6 +530,148 @@ class Update(Clean):
         run.assert_not_called()
 
 
+NEWER = b"#!/usr/bin/env bash\nVERSION = '9.9.9'\nCCD_PROGRAM_END\n"
+
+
+class SelfUpdate(Clean):
+    """Like Claude Code: a chat start checks for a newer ccd at most once a day, in the background; the new one is
+    installed for the next start, which says so once. Never a prompt, never in the middle of a chat."""
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.dict(os.environ, {'CCD_SELF_UPDATE': '1'}),
+                  mock.patch.object(ccd, 'PROGRAM', os.path.realpath(ccd.__file__))):  # as if this were the installed copy
+            p.start()
+            self.addCleanup(p.stop)
+
+    def start(self):
+        err = io.StringIO()
+        with mock.patch.object(ccd.subprocess, 'Popen') as bg, redirect_stderr(err):
+            ccd.self_update()
+        return bg, err.getvalue()
+
+    def auto(self, body=NEWER, installed=0, fetch=None):
+        out = io.StringIO()
+        with mock.patch.object(ccd.urllib.request, 'urlopen',
+                               side_effect=fetch, return_value=mock.Mock(read=lambda: body)), \
+             mock.patch.object(ccd.subprocess, 'run', return_value=mock.Mock(returncode=installed)) as run, \
+             redirect_stdout(out), redirect_stderr(out):
+            code = ccd.cmd_update(['--auto'])  # never exits: it runs in the background, nobody reads its code
+        return code, out.getvalue(), run
+
+    def test_a_start_checks_in_the_background_at_most_once_a_day(self):
+        bg, said = self.start()
+        bg.assert_called_once()
+        argv, kw = bg.call_args.args[0], bg.call_args.kwargs
+        self.assertEqual(argv[-2:], ['update', '--auto'])
+        self.assertTrue(kw.get('start_new_session'))  # its own: closing the chat or the window does not stop it
+        self.assertIs(kw.get('stdin'), ccd.subprocess.DEVNULL)
+        self.assertEqual(said, '')
+        self.assertEqual(self.start()[0].call_count, 0)  # the same day: no second check
+        old = time.time() - 25 * 3600
+        os.utime(ccd.CHECKED, (old, old))
+        self.assertEqual(self.start()[0].call_count, 1)  # a day later: checks again
+
+    def test_it_can_be_switched_off_in_the_settings_or_for_one_start(self):
+        ccd.save_settings({'self_update': False})
+        self.assertEqual(self.start()[0].call_count, 0)
+        ccd.save_settings({})
+        with mock.patch.dict(os.environ, {'CCD_SELF_UPDATE': '0'}):
+            self.assertEqual(self.start()[0].call_count, 0)
+        self.assertEqual(self.start()[0].call_count, 1)
+
+    def test_a_newer_version_is_installed_quietly_and_the_next_start_says_so_once(self):
+        code, said, run = self.auto()
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_args.args[0][0], '/bin/bash')
+        self.assertNotIn('9.9.9', ''.join(l for l in said.splitlines() if not l[:4].isdigit()))  # only dated log lines
+        self.assertEqual(run.call_args.kwargs['env'].get('CCD_PROGRAM_ONLY'), '1')  # never the links or the shell's settings
+        was = ccd.VERSION
+        with mock.patch.object(ccd, 'VERSION', '9.9.9'):  # the next start runs the new one
+            _, told = self.start()
+            self.assertIn('ccd updated itself: %s → 9.9.9' % was, told)
+            self.assertEqual(self.start()[1], '')  # once
+
+    def test_a_note_older_than_what_runs_now_is_dropped_unsaid(self):
+        os.makedirs(ccd.HOME, exist_ok=True)
+        with open(ccd.UPDATED, 'w') as f:
+            f.write('1.0.0 1.0.1\n')  # a later `ccd update` went further
+        self.assertEqual(self.start()[1], '')
+        self.assertFalse(os.path.exists(ccd.UPDATED))
+
+    def test_a_copy_run_from_anywhere_else_never_updates(self):
+        with mock.patch.object(ccd, 'PROGRAM', '/nowhere/ccd'):
+            self.assertEqual(self.start()[0].call_count, 0)
+
+    def test_a_ccd_removed_meanwhile_is_never_put_back(self):
+        with mock.patch.object(ccd, 'PROGRAM', '/nowhere/ccd'):
+            _, _, run = self.auto()
+        run.assert_not_called()
+
+    def test_a_typed_update_waits_its_turn_and_takes_the_program_links_and_all(self):
+        os.makedirs(ccd.LOCK)
+        with mock.patch.object(ccd.subprocess, 'run') as run, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                ccd.cmd_update([])
+        self.assertIn('another ccd update is running', str(e.exception.code))
+        run.assert_not_called()
+        os.rmdir(ccd.LOCK)
+        out = io.StringIO()
+        with mock.patch.object(ccd.urllib.request, 'urlopen', return_value=mock.Mock(read=lambda: NEWER)), \
+             mock.patch.object(ccd.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+             redirect_stdout(out), redirect_stderr(out):
+            self.assertEqual(ccd.cmd_update([]), 0)
+        self.assertNotIn('CCD_PROGRAM_ONLY', run.call_args.kwargs['env'])
+        self.assertFalse(os.path.exists(ccd.LOCK))
+
+    def test_uninstall_waits_for_a_running_update_then_keeps_new_ones_out(self):
+        os.makedirs(ccd.LOCK)
+        slept = []
+
+        def sleep(n):  # the running update finishes during the first wait
+            slept.append(n)
+            os.rmdir(ccd.LOCK)
+        with mock.patch.object(ccd.time, 'sleep', sleep), mock.patch.object(sys, 'argv', ['/nowhere/ccd']), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(ccd.cmd_uninstall(['--yes']), 0)
+        self.assertEqual(slept, [1])
+        self.assertFalse(os.path.exists(ccd.HOME))
+
+    def test_the_same_or_an_older_version_is_never_installed(self):
+        for v in (ccd.VERSION, '0.1.0'):
+            code, _, run = self.auto(("#!/usr/bin/env bash\nVERSION = '%s'\nCCD_PROGRAM_END\n" % v).encode())
+            self.assertEqual(code, 0)
+            run.assert_not_called()
+        self.assertFalse(os.path.exists(ccd.UPDATED))
+
+    def test_offline_broken_or_failed_updates_change_nothing_and_never_raise(self):
+        for kw in (dict(fetch=OSError('offline')), dict(body=b'<html>rate limited</html>'), dict(installed=1)):
+            code, said, _ = self.auto(**kw)
+            self.assertEqual(code, 0, kw)
+            self.assertFalse(os.path.exists(ccd.UPDATED), kw)
+        self.assertFalse(os.path.exists(ccd.LOCK))  # and the lock is let go every time
+
+    def test_two_checks_at_once_never_both_install(self):
+        os.makedirs(ccd.LOCK)
+        _, _, run = self.auto()
+        run.assert_not_called()
+        old = time.time() - 2 * 3600  # left by a check that was killed: taken over
+        os.utime(ccd.LOCK, (old, old))
+        _, _, run = self.auto()
+        run.assert_called_once()
+
+    def test_chat_starts_check_but_ccds_own_commands_do_not(self):
+        with mock.patch.object(ccd, 'self_update') as check, mock.patch.object(sys, 'argv', ['ccd', '--version']), \
+             redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ccd.main()
+        check.assert_not_called()
+        with mock.patch.object(ccd, 'self_update') as check, mock.patch.object(sys, 'argv', ['ccd']), \
+             mock.patch.object(ccd, 'accounts', return_value=[]), mock.patch.dict(os.environ, {'CCD_DRY_RUN': '1'}), \
+             redirect_stderr(io.StringIO()):
+            ccd.main()
+        check.assert_called_once()
+
+
 class Uninstall(Clean):
     def test_uninstall_removes_its_links_tokens_and_settings_only(self):
         self.add(TOKEN, 'Work')
@@ -467,6 +682,11 @@ class Uninstall(Clean):
         for n in ('ccd', 'ccdm'):
             os.symlink(prog, os.path.join(bin_dir, n))
         os.symlink('/bin/echo', os.path.join(bin_dir, 'ccdr'))  # someone else's: left alone
+        os.makedirs(ccd.LOCK, exist_ok=True)  # what self-updating leaves goes too (this lock: left by a killed update)
+        old = time.time() - 2 * 3600
+        os.utime(ccd.LOCK, (old, old))
+        for n in ('update-checked', 'updated', 'update.log'):
+            open(os.path.join(ccd.HOME, n), 'w').close()
         with mock.patch.object(sys, 'argv', [prog]), mock.patch.dict(os.environ, {'PATH': bin_dir}), \
              redirect_stdout(io.StringIO()):
             self.assertEqual(ccd.cmd_uninstall(['--yes']), 0)

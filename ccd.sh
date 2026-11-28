@@ -39,7 +39,7 @@ for c in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 pytho
 done
 [ -n "$PY" ] || fail "ccd needs Python 3.9 or newer. Get it with: xcode-select --install   (then run this again)"
 
-if ! command -v claude >/dev/null 2>&1 && [ ! -x "${HOME}/.local/bin/claude" ]; then
+if [ -z "${CCD_PROGRAM_ONLY:-}" ] && ! command -v claude >/dev/null 2>&1 && [ ! -x "${HOME}/.local/bin/claude" ]; then
   fail "install Claude Code first: curl -fsSL https://claude.ai/install.sh | bash"
 fi
 
@@ -58,7 +58,7 @@ another of your accounts by itself when the one it is on runs out.
   ccd accounts    every account with its 5-hour and weekly limits
   ccd remove X    forget an account
   ccd 200 / 100   only accounts on that plan ($ a month)
-  ccd update      get the newest ccd (your accounts stay)
+  ccd update      get the newest ccd now (it also updates itself once a day; your accounts stay)
   cx              the same for Codex: cx, cxm, cxr, cx add, cx accounts (cx help)
 
 Your usual Claude Code login needs no setup: ccd reads it from the macOS Keychain and never refreshes it. Accounts you
@@ -66,10 +66,10 @@ add are kept in the Keychain too (service "ccd"); a token only ever goes into th
 uses it, and ccd never prints one. An account is checked with a 1-token Haiku call, reading the 5-hour and weekly
 limits from the response headers.
 
-Every chat ccd starts in a terminal is watched: ccd stays behind it, and when the chat stops at a usage limit while
-another account has room, ccd closes it and reopens the same chat there, in the same window. `CCD_AUTO=0` switches
-that off, and a chat started with words of its own for claude (`ccd --model x`) is never watched: claude is then
-started the plain way, with nothing behind it.
+Every chat ccd starts in a terminal is watched: ccd stays behind it, and when the chat stops at a usage limit (or
+because Claude Code was switched off for its account) while another account has room, ccd closes it and reopens the
+same chat there, in the same window. `CCD_AUTO=0` switches that off, and a chat started with words of its own for
+claude (`ccd --model x`) is never watched: claude is then started the plain way, with nothing behind it.
 
 Chats start with permission prompts off (claude --dangerously-skip-permissions), so a carried-over chat never sits
 waiting on a question nobody is there to answer.
@@ -224,6 +224,8 @@ def ping(acct):
                 why = ''
             acct['error'] = ('its organisation has switched Claude Code off' if why == 'oauth_not_allowed_for_organization'
                              else 'the token was revoked or has run out' if e.code in (401, 403) else 'error %d' % e.code)
+            if why == 'oauth_not_allowed_for_organization':  # the refusal still names the organisation
+                acct['off'], acct['org'] = True, h.get('anthropic-organization-id')
     except Exception:
         acct['error'] = 'no answer (is the internet on?)'
         return acct
@@ -267,12 +269,21 @@ def login_org():
 def settle(accts):
     """After the checks: an expired login that belongs to the same organisation as an added account that answered
     is that account under its other name (the login is often the last account signed in to): shown once, not twice.
-    (Two people in one team share an organisation too; their login would then wait until it is renewed.)"""
+    (Two people in one team share an organisation too; their login would then wait until it is renewed.)
+    The same for an added account whose organisation has switched Claude Code off: the login could not go on either,
+    and a chat moved off that account must not be moved onto it under its other name."""
     me = next((a for a in accts if a.get('unchecked')), None)
     org = me and login_org()
-    if org and any(a is not me and 'five' in a and not a.get('unchecked') and a.get('org') == org for a in accts):
+    if org and any(a is not me and a.get('org') == org and ('five' in a and not a.get('unchecked') or a.get('off'))
+                   for a in accts):
         return [a for a in accts if a is not me]
     return accts
+
+
+def named(label, plan):
+    """An added account's name as ccd shows it: with the plan picked at `ccd add` after it, e.g. "Work ($200)",
+    unless the name already says a price."""
+    return '%s ($%s)' % (label, plan) if plan and not re.search(r'\$\d', label) else label
 
 
 def accounts():
@@ -280,7 +291,7 @@ def accounts():
     for key, label, plan in added():
         t = token_get(key)
         if t:
-            out.append({'key': key, 'label': label, 'token': t, 'plan': plan})
+            out.append({'key': key, 'label': named(label, plan), 'token': t, 'plan': plan})
     return out
 
 
@@ -436,18 +447,23 @@ PROJECTS = os.path.expanduser('~/.claude/projects')
 LIVE = os.path.expanduser('~/.claude/sessions')  # one <pid>.json per chat open in a window right now
 RECENT = 48 * 3600  # chats untouched for longer are not listed (`ccdr <id>` still reaches them)
 TAIL = 1 << 20  # only the end of a chat file is read: they grow past 100 MB
-NUDGE = ('Carry on from where you stopped. Your last turn was cut off by a usage limit, and this chat has now been '
+NUDGE = ('Carry on from where you stopped. Your last turn was cut off because its account could not go on (a usage '
+         'limit, or Claude Code switched off for that account), and this chat has now been '
          'reopened on a different account with the same history. If my last message was never answered, answer it '
          'now. Anything that was still running at that moment (background helpers, background commands, timers) '
          'has ended: use the results that had already come back, check on the rest, and restart only what had '
          'not finished or is still needed (a preview server, for example).')
 # A copy opened while the first window is still up: that window still owns whatever it left running.
-NUDGE_COPY = ('Carry on from where you stopped. Your last turn was cut off by a usage limit. This is a copy of that '
+NUDGE_COPY = ('Carry on from where you stopped. Your last turn was cut off because its account could not go on (a '
+              'usage limit, or Claude Code switched off for that account). This is a copy of that '
               'chat, reopened on a different account with the same history; the first window is still open. If my '
               'last message was never answered, answer it now. Background helpers, commands and timers that were '
               'started before belong to that first window and may still be running there: do not assume they stopped, '
               'and check (their output files, the running processes) before starting any of them a second time.')
 LIMITS = ('usage_limit_reached', 'model_requires_usage_credits')  # the whole account is used up, or one model on it
+# "Your organization has disabled Claude subscription access for Claude Code": that account cannot go on either, so the
+# chat is moved just as at a limit. It came mid-chat on an account that had worked all day (27 Nov 2026).
+OFF = ('oauth_org_not_allowed',)
 
 
 def running(pid, started=None):
@@ -551,7 +567,8 @@ def read_chat(path, any_kind=False, tail=None):
         return None
     if size > (tail or TAIL):
         lines = lines[1:]  # the first piece starts mid-line
-    c = {'id': os.path.basename(path)[:-len('.jsonl')], 'path': path, 'limited': False, 'when': mtime, 'open': None}
+    c = {'id': os.path.basename(path)[:-len('.jsonl')], 'path': path, 'limited': False, 'why': None, 'when': mtime,
+         'open': None}
     ai = custom = last = typed = entry = seen = later = None
     for raw in lines:
         if not raw.strip():
@@ -580,9 +597,11 @@ def read_chat(path, any_kind=False, tail=None):
             if text.strip() and not text.lstrip().startswith('<') and not d.get('isMeta'):
                 typed = text
         elif d.get('isApiErrorMessage'):
-            if d.get('apiError') in LIMITS or (d.get('error') == 'rate_limit'
-                                               and re.search(r'you.ve (hit|reached) your .*limit', text.lower())):
-                c['limited'], c['when'] = True, when_of(d) or mtime
+            if d.get('error') in OFF:
+                c['limited'], c['why'], c['when'] = True, 'off', when_of(d) or mtime
+            elif d.get('apiError') in LIMITS or (d.get('error') == 'rate_limit'
+                                                 and re.search(r'you.ve (hit|reached) your .*limit', text.lower())):
+                c['limited'], c['why'], c['when'] = True, 'limit', when_of(d) or mtime
         elif m.get('model') != '<synthetic>':
             c['limited'] = False  # it answered after the limit: it has carried on since
     if not c['limited']:
@@ -699,7 +718,8 @@ def chat_frame(chs, at, cols, lines, now, top=0):
     out = [[], [('  ✦  ', teal), ('Which chat do you want to carry on?', bold)], []]
     for i, c in enumerate(chs[top:top + n]):
         on = top + i == at
-        note = '   ' + ('stopped at its limit · ' if c['limited'] else '') + ago(now - c['when'])
+        stop = 'stopped: account switched off · ' if c.get('why') == 'off' else 'stopped at its limit · '
+        note = '   ' + (stop if c['limited'] else '') + ago(now - c['when'])
         out.append([('  ❯ ' if on else '    ', teal + ';1'), ('%d  ' % (i + 1), teal if on else ''),
                     (cut(c['title'], max(12, cols - 8 - len(note))), bold if on else ''),
                     (note, warm if c['limited'] else dim)])
@@ -744,7 +764,7 @@ def wait_frame(chat, cols=80, who='claude'):
     if live.get('status') in ('shell', 'busy'):
         out += para('It has something still running. Closing that window stops it.', warm)
     out += [[], [('     c    ', teal), ('open a copy here and leave that window as it is', '')]]
-    if chat.get('limited') and who == 'claude':
+    if chat.get('limited') and who == 'claude' and chat.get('why') != 'off':  # switched off: nothing resets, nothing restarts
         out += para('That window starts again by itself when its limit resets. To stop that, press Esc in that '
                     'window.', dim, '          ')
     out += [[('     Esc  ', teal), ('cancel', '')], [], [('     Waiting for that window to close…', dim)]]
@@ -989,7 +1009,7 @@ def watch(pid, account, want, move, stop, stopped_on=None):
             except OSError:  # it had just gone by itself: nothing is reopened
                 move.clear()
                 return
-            move.update(id=sid, to=to, old=account)
+            move.update(id=sid, to=to, old=account, why=fresh.get('why'))
             return
         except Exception:
             continue  # a fault here must never take the chat down
@@ -1055,7 +1075,7 @@ def supervise(args, env, account, want):
     """Start claude and stay behind it. When its chat stops at a usage limit and another account has room, the
     chat is closed and the same chat reopened there, as often as it takes. Returns claude's exit code."""
     saved = terminal_state()
-    names = dict({'main': 'your Claude Code login'}, **{key: label for key, label, _ in added()})
+    names = dict({'main': 'your Claude Code login'}, **{key: named(label, plan) for key, label, plan in added()})
     state = {'pid': None, 'closing': False}
     stopped_on = {}  # account -> when this chat last stopped at a limit there
 
@@ -1087,12 +1107,15 @@ def supervise(args, env, account, want):
         if not to or state['closing']:
             return code
         tidy_terminal(saved)
-        print('ccd: this chat reached its limit on %s. Carrying on, on %s (%s).'
-              % (names.get(account, account), to['label'], how_full(to)), file=sys.stderr)
+        off = move.get('why') == 'off'
+        print('ccd: %s. Carrying on, on %s (%s).'
+              % (('Claude Code is switched off for %s' if off else 'this chat reached its limit on %s')
+                 % names.get(account, account), to['label'], how_full(to)), file=sys.stderr)
         note_move(move['id'], account, to['key'])
         stopped_on[account] = time.time()
-        said = '(ccd moved this chat from %s to %s at %s, because the first reached its usage limit.) ' % (
-            names.get(account, account), to['label'], time.strftime('%H:%M'))  # claude clears the screen: say it in the chat
+        said = '(ccd moved this chat from %s to %s at %s, because %s.) ' % (
+            names.get(account, account), to['label'], time.strftime('%H:%M'),
+            'Claude Code was switched off for the first' if off else 'the first reached its usage limit')  # claude clears the screen: say it in the chat
         account, env = to['key'], dict(env)
         env['CCD_ACCOUNT'] = account
         if account == 'main':
@@ -1453,12 +1476,12 @@ def keep(token, label, plan):
     got = ping({'key': 'new', 'label': label, 'token': token})
     if 'five' not in got:
         return None, got.get('error') or 'no answer'
-    for key, old_label, _ in added():
+    for key, old_label, old_plan in added():
         t = token_get(key)
         if t == token:
-            return None, 'already added, as %s' % old_label
+            return None, 'already added, as %s' % named(old_label, old_plan)
         if t and same_account(got, ping({'key': key, 'label': old_label, 'token': t})):
-            return None, 'that is the same account as %s' % old_label
+            return None, 'that is the same account as %s' % named(old_label, old_plan)
     d = settings()
     labels = {l.lower() for _, l, _ in added()}
     base, n = label, 2
@@ -1469,7 +1492,7 @@ def keep(token, label, plan):
     d['accounts'] = [a for a in d.get('accounts') or [] if isinstance(a, dict) and a.get('key') != key] + [
         {'key': key, 'label': label, 'plan': plan}]
     save_settings(d)
-    got.update(key=key, label=label, plan=plan)
+    got.update(key=key, label=named(label, plan), plan=plan)
     return got, None
 
 
@@ -1626,17 +1649,18 @@ def cmd_remove(args):
     """`ccd remove <name>`: forget an account added with `ccd add` (its token leaves the Keychain)."""
     name = ' '.join(args).strip()
     mine = added()
-    hit = [a for a in mine if name and (a[0] == name or a[1].lower() == name.lower())]
+    hit = [a for a in mine if name and (a[0] == name or name.lower() in (a[1].lower(), named(a[1], a[2]).lower()))]
     if name.lower() in ('main', 'your claude code login') or name.lower().startswith('your claude code login'):
         sys.exit("ccd: that is Claude Code's own login. To sign out of it, run /logout inside claude.")
     if not hit:  # never a near match
-        sys.exit('ccd: no account called "%s". Yours: %s' % (name, ', '.join(l for _, l, _ in mine) or 'none added yet'))
-    key, label, _ = hit[0]
+        sys.exit('ccd: no account called "%s". Yours: %s' % (name, ', '.join(named(l, p) for _, l, p in mine)
+                                                             or 'none added yet'))
+    key, label, plan = hit[0]
     token_del(key)
     d = settings()
     d['accounts'] = [a for a in d.get('accounts') or [] if not (isinstance(a, dict) and a.get('key') == key)]
     save_settings(d)
-    print('ccd: removed %s' % label)
+    print('ccd: removed %s' % named(label, plan))
     return 0
 
 
@@ -1680,7 +1704,7 @@ def cmd_setup(args):
                   ('Claude Code found' if has else 'Claude Code is not installed yet: https://claude.com/claude-code', '')],
                  [('  ✓ ' if me else '  · ', teal if me else dim),
                   (me['label'] if me else 'Not signed in to Claude Code yet: run claude once and sign in', '')]]
-                + [[('  ✓ ', teal), (label, '')] for _, label, _ in added()] + [[]])
+                + [[('  ✓ ', teal), (named(label, plan), '')] for _, label, plan in added()] + [[]])
         first = True
         while True:
             q = 'Add another Claude account now?' if first else 'Add one more?'
@@ -1732,6 +1756,12 @@ def cmd_uninstall(args):
             ask.close()
         if a != 0:
             return 130
+    for waited in range(90):  # an update that is running would put ccd back: wait for it, then keep new ones out
+        if take_lock():
+            break
+        if not waited:
+            print('ccd: waiting for a ccd update to finish…', file=sys.stderr)
+        time.sleep(1)
     for key, _, _ in mine:
         token_del(key)
     if not file_store():  # and any left behind by a settings file that was lost or edited
@@ -1742,7 +1772,8 @@ def cmd_uninstall(args):
                     break
             except subprocess.SubprocessError:
                 break
-    for name in ('config.json', 'tokens.json', 'moves.log', 'config.json.tmp', 'tokens.json.tmp'):
+    for name in ('config.json', 'tokens.json', 'moves.log', 'config.json.tmp', 'tokens.json.tmp',
+                 'update-checked', 'updated', 'update.log'):
         try:
             os.unlink(os.path.join(HOME, name))
         except OSError:
@@ -1760,6 +1791,11 @@ def cmd_uninstall(args):
     share = os.path.expanduser('~/.local/share/ccd')
     if os.path.dirname(me) == os.path.realpath(share):
         shutil.rmtree(share, ignore_errors=True)
+    free_lock()  # last: an update that starts after this finds no ccd to update
+    try:
+        os.rmdir(HOME)
+    except OSError:
+        pass
     print('ccd: removed. Your chats, your Claude Code login and your Codex folders are untouched.')
     return 0
 
@@ -1771,34 +1807,136 @@ def cmd_help(args):
 
 REPO = 'udayanwalvekar/ccd'
 LATEST = 'https://raw.githubusercontent.com/%s/main/ccd.sh' % REPO
+CHECKED = os.path.join(HOME, 'update-checked')  # its time = when a chat start last looked for a newer ccd
+UPDATED = os.path.join(HOME, 'updated')  # "1.0.5 1.0.6", left by a background update for the next start to say
+LOCK = os.path.join(HOME, 'update-lock')
+CHECK_EVERY = 24 * 3600
+PROGRAM = os.path.expanduser('~/.local/share/ccd/ccd')  # where ccd.sh installs the program; only that copy updates
+
+
+def take_lock():
+    """True when this process now holds the update lock. One older than an hour was left by an update that was
+    killed (a shutdown) and is taken over."""
+    try:
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        os.mkdir(LOCK)
+        return True
+    except FileExistsError:
+        try:
+            if time.time() - os.path.getmtime(LOCK) < 3600:
+                return False
+            os.utime(LOCK)
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
+
+
+def free_lock():
+    try:
+        os.rmdir(LOCK)
+    except OSError:
+        pass
+
+
+def self_update():
+    """Like Claude Code: a chat start looks for a newer ccd at most once a day, in the background, and installs it
+    for the next start, which says so once. The chat that starts now keeps the ccd it started with; nothing asks.
+    Off: "self_update": false in the settings, or CCD_SELF_UPDATE=0 for one start."""
+    try:
+        with open(UPDATED) as f:
+            was = f.read().split()
+        os.unlink(UPDATED)
+        if len(was) == 2 and was[1] == VERSION:  # a note older than what runs now (a later `ccd update`) is dropped
+            print('ccd updated itself: %s → %s' % tuple(was), file=sys.stderr)
+    except OSError:
+        pass
+    if os.environ.get('CCD_SELF_UPDATE') == '0' or settings().get('self_update', True) is False:
+        return
+    if os.path.realpath(__file__) != os.path.realpath(PROGRAM):  # a copy run from elsewhere (a checkout) never would
+        return
+    try:
+        if time.time() - os.path.getmtime(CHECKED) < CHECK_EVERY:
+            return
+    except OSError:
+        pass  # never checked
+    try:
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        open(CHECKED, 'w').close()  # first, so chats started in the same minute don't all check
+        with open(os.path.join(HOME, 'update.log'), 'a') as log:
+            subprocess.Popen([sys.executable, '-I', os.path.realpath(__file__), 'update', '--auto'],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
+    except OSError:
+        pass
 
 
 def cmd_update(args):
-    """`ccd update`: fetch the newest ccd.sh and run it over this one. Accounts and settings stay as they are."""
+    """`ccd update`: fetch the newest ccd.sh and run it over this one. Accounts and settings stay as they are.
+    `ccd update --auto` is the once-a-day background check (self_update): it writes only dated lines to its log,
+    never exits with an error, and leaves a note for the next start to say."""
+    quiet = '--auto' in args
+    if not take_lock():  # one update at a time (two would write the same new file), and never during an uninstall
+        if quiet:
+            return 0
+        sys.exit('ccd update: another ccd update is running. Try again in a minute.')
+    try:
+        return update(args, quiet)
+    except Exception as e:
+        if not quiet:
+            raise
+        print('%s ccd update --auto: %r' % (time.strftime('%Y-%m-%d %H:%M'), e))  # a background check never fails
+        return 0
+    finally:
+        free_lock()
+
+
+def update(args, quiet):
     import tempfile
-    print('ccd: checking for a newer ccd…', file=sys.stderr)
+
+    def stop(why):
+        if quiet:
+            print('%s %s' % (time.strftime('%Y-%m-%d %H:%M'), why))
+            return 0
+        sys.exit('ccd update: ' + why)
+    if not quiet:
+        print('ccd: checking for a newer ccd…', file=sys.stderr)
     try:
         body = urllib.request.urlopen(LATEST + '?v=%d' % time.time(), timeout=20).read()
     except Exception as e:
-        sys.exit("ccd update: couldn't reach GitHub (%s). Nothing changed." % (getattr(e, 'reason', None) or e))
+        return stop("couldn't reach GitHub (%s). Nothing changed." % (getattr(e, 'reason', None) or e))
     found = re.search(rb"^VERSION = '([0-9.]+)'$", body, re.M)
     if not (body.startswith(b'#!/usr/bin/env bash') and b'CCD_PROGRAM_END' in body and found):
-        sys.exit("ccd update: what came back doesn't look like ccd. Nothing changed.")
+        return stop("what came back doesn't look like ccd. Nothing changed.")
     new = found.group(1).decode()
     number = lambda v: tuple(int(x) for x in v.split('.') if x.isdigit())
     if number(new) <= number(VERSION) and '--force' not in args:
-        print('ccd: you have the newest, %s' % VERSION)
+        if not quiet:
+            print('ccd: you have the newest, %s' % VERSION)
         return 0
+    if quiet and not os.path.exists(PROGRAM):  # removed meanwhile (an uninstall): never put it back
+        return stop('ccd is no longer installed. Nothing changed.')
     with tempfile.NamedTemporaryFile('wb', suffix='.sh', delete=False) as f:
         f.write(body)
+    env = dict(os.environ, CCD_NO_SETUP='1')
+    if quiet:
+        env['CCD_PROGRAM_ONLY'] = '1'  # in the background: the program only, never the links or the shell settings
     try:
-        code = subprocess.run(['/bin/bash', f.name], env=dict(os.environ, CCD_NO_SETUP='1'),
-                              stdout=subprocess.DEVNULL).returncode
+        code = subprocess.run(['/bin/bash', f.name], env=env, stdout=subprocess.DEVNULL).returncode
     finally:
         os.unlink(f.name)
     if code:
-        sys.exit('ccd update: the update did not finish. The ccd you had still works.')
-    print('ccd: updated %s → %s' % (VERSION, new))
+        return stop('the update to %s did not finish. The ccd you had still works.' % new)
+    if quiet:
+        print('%s updated %s → %s' % (time.strftime('%Y-%m-%d %H:%M'), VERSION, new))
+        with open(UPDATED, 'w') as f:
+            f.write('%s %s\n' % (VERSION, new))
+    else:
+        try:
+            os.unlink(UPDATED)  # a note from an earlier background update is out of date now
+        except OSError:
+            pass
+        print('ccd: updated %s → %s' % (VERSION, new))
     return 0
 
 
@@ -2816,6 +2954,7 @@ def main():
         sys.exit(cx_main(called, args) or 0)
     if args[:1] and args[0] in COMMANDS:
         sys.exit(COMMANDS[args[0]](args[1:]) or 0)
+    self_update()  # only chat starts: ccd's own commands (version, update, uninstall…) returned above
     if called == 'ccdm':  # the same program under its other names
         args = ['--pick'] + args
     elif called == 'ccdr':
@@ -2932,6 +3071,11 @@ chmod 755 "${SHARE}/ccd.new"
 "${SHARE}/ccd.new" --version >/dev/null 2>&1 </dev/null \
   || { rm -f "${SHARE}/ccd.new"; fail "ccd didn't start with ${PY}; nothing was changed"; }
 mv -f "${SHARE}/ccd.new" "${SHARE}/ccd"
+# ccd updating itself in the background: the program only. It runs with whatever PATH started the chat (a bot,
+# a launchd job), so the links and the shell's settings, set up by the person, are never touched from here.
+if [ -n "${CCD_PROGRAM_ONLY:-}" ]; then
+  exit 0
+fi
 
 # A folder already on PATH, so ccd works in this terminal straight away.
 BIN=""

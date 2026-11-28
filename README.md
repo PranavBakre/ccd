@@ -25,7 +25,7 @@ It also gives you a bunch of customisations, listed below.
 | `ccd accounts` | Shows how much is left on every account. |
 | `ccd add` | Adds another account. |
 | `ccd remove <name>` | Forgets an account. |
-| `ccd update` | Gets the newest ccd. Your accounts stay. |
+| `ccd update` | Gets the newest ccd right now. You rarely need it: ccd updates itself (see below). Your accounts stay. |
 | `ccd uninstall` | Removes ccd and the accounts you added. |
 | `CCD_AUTO=0 ccd` | Starts a chat that won't move by itself. |
 
@@ -36,6 +36,8 @@ Want the permission prompts back? Open `~/.config/ccd/config.json` and add this 
 ```json
 "claude_args": []
 ```
+
+ccd updates itself, like Claude Code. About once a day, when you start a chat, it checks GitHub for a newer ccd in the background and installs it for next time. The chat you just started isn't touched. The next time you start ccd, it tells you once: `ccd updated itself: 1.0.6 → 1.0.7`. To turn this off, add `"self_update": false` to the same file, or start one chat with `CCD_SELF_UPDATE=0 ccd`.
 
 ## Codex too: cx
 
@@ -89,6 +91,7 @@ For the rare time I want to move a chat by hand, there's `ccdr` (r = resume): pi
 ## How the move works
 
 - ccd waits 20 seconds first, so you can read the limit message.
+- It does the same when Claude stops with "Your organization has disabled Claude subscription access for Claude Code": that account can't go on either.
 - If the chat has a command still working, like a build, it waits until that's done. Something that just sits there, like a preview server, isn't waited for: it stops with the move, and Claude is told to restart it.
 - If no account has room, the chat stays as it is, and ccd checks again every 5 minutes.
 - Every automatic move is written to `~/.config/ccd/moves.log`.
