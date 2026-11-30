@@ -73,6 +73,70 @@ def picked(call):
     return call.args[2].get('CCD_ACCOUNT')
 
 
+class ScriptSkip(unittest.TestCase):
+    """CCD_SKIP: a script retrying a call that stopped at a limit never lands on an account it already tried."""
+    MIX = [acct('team100', 100, five=0.05), acct('a200', 200, five=0.70), acct('b200', 200, five=0.10, week=0.30)]
+
+    def run_skip(self, value, accts=None):
+        with mock.patch.dict(os.environ, {'CCD_SKIP': value}):
+            return run(['-p', 'hi'], accts or self.MIX)
+
+    def test_first_try_says_which_account(self):
+        call, code, err = self.run_skip('')
+        self.assertEqual(picked(call), 'team100')
+        self.assertIn('ccd-account=team100', err)
+
+    def test_retry_skips_the_account_that_stopped(self):
+        call, code, err = self.run_skip('team100')
+        self.assertEqual(picked(call), 'b200')
+        self.assertIn('ccd-account=b200', err)
+
+    def test_retry_skips_every_listed_account(self):
+        call, code, err = self.run_skip('team100, b200')
+        self.assertEqual(picked(call), 'a200')
+
+    def test_no_account_left_starts_nothing(self):
+        call, code, err = self.run_skip('team100,a200,b200')
+        self.assertIsNone(call)
+        self.assertEqual(code, 1)                   # nothing left to check at all
+
+    def test_every_account_full_starts_nothing_even_on_the_first_try(self):
+        full = [acct('x', 200, five=1.0, blocked=True), acct('y', 100, week=1.0, blocked=True)]
+        call, code, err = self.run_skip('', full)
+        self.assertIsNone(call)
+        self.assertEqual(code, 75)
+        self.assertIn('no account has room', err)
+
+    def test_a_plan_with_its_last_account_skipped_exits_75(self):
+        with mock.patch.dict(os.environ, {'CCD_SKIP': 'a200'}):
+            call, code, err = run(['200', '-p', 'hi'], [acct('a200', 200), acct('b200', 200, blocked=True)])
+        self.assertIsNone(call)
+        self.assertEqual(code, 75)
+
+    def test_revoked_tokens_say_so_not_wait(self):
+        dead = [acct('x', 200, reachable=False)]
+        dead[0]['error'] = 'the token was revoked or has run out'
+        call, code, err = self.run_skip('', dead)
+        self.assertEqual(code, 1)
+        self.assertIn('revoked', err)
+
+    def test_skipped_accounts_are_never_checked(self):
+        seen = []
+        with mock.patch.dict(os.environ, {'CCD_SKIP': 'team100'}):
+            run(['-p', 'hi'], self.MIX, ping=lambda a: seen.append(a['key']) or a)
+        self.assertNotIn('team100', seen)
+
+    def test_the_picker_never_offers_a_skipped_account(self):
+        menu = FakeMenu(choice=lambda rws: rws[0])
+        with mock.patch.dict(os.environ, {'CCD_SKIP': 'team100'}):
+            call, code, err = run(['--pick', '-p', 'hi'], self.MIX, menu=menu)
+        self.assertNotIn('team100', [r.get('key') for r in menu.rows])
+
+    def test_without_ccd_skip_nothing_extra_is_said(self):
+        call, code, err = run(['-p', 'hi'], self.MIX)
+        self.assertNotIn('ccd-account=', err)
+
+
 class PlanFilter(unittest.TestCase):
     MIX = [acct('team100', 100, five=0.05), acct('a200', 200, five=0.70), acct('b200', 200, five=0.10, week=0.30)]
 
