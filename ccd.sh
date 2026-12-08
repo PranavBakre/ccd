@@ -47,7 +47,7 @@ fi
 mkdir -p "$SHARE"
 { printf '#!%s -I\n' "$PY"  # the Python found above, by its path
   cat <<'CCD_PROGRAM_END'
-"""ccd = Claude Code, dangerously (every chat starts as claude --dangerously-skip-permissions).
+"""ccd = Claude Code, dangerously (every chat starts as claude --permission-mode bypassPermissions).
 
 ccd: spread your Claude Code chats over your Claude accounts, more on the ones that would otherwise waste room, and
 carry a chat over to another of your accounts by itself when the one it is on runs out.
@@ -73,8 +73,9 @@ because Claude Code was switched off for its account) while another account has 
 same chat there, in the same window. `CCD_AUTO=0` switches that off, and a chat started with words of its own for
 claude (`ccd --model x`) is never watched: claude is then started the plain way, with nothing behind it.
 
-Chats start with permission prompts off (claude --dangerously-skip-permissions), so a carried-over chat never sits
-waiting on a question nobody is there to answer.
+Chats start with permission prompts off (claude --permission-mode bypassPermissions), so a carried-over chat never
+sits waiting on a question nobody is there to answer. Words of your own that choose how claude asks (--permission-mode,
+--dangerously-skip-permissions, --allowedTools) replace that for the chat.
 Scripts: `ccd -p ...` started by a script is never watched. Set CCD_SKIP (empty the first time) and ccd says which
 account it picked (`ccd-account=<key>` on stderr); if that call stops at a limit, start it again with CCD_SKIP=<key>
 (comma-separated as they add up): those accounts are passed over (never even checked). With CCD_SKIP set ccd never
@@ -110,7 +111,7 @@ import math, time, tty
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.5.1'
+VERSION = '1.5.2'
 API = 'https://api.anthropic.com/v1/messages'
 PING = json.dumps({'model': 'claude-haiku-5-5', 'max_tokens': 1,
                    'system': "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -164,7 +165,9 @@ def added():
 
 
 CLAUDE = find_claude()
-SKIP_PROMPTS = ['--dangerously-skip-permissions']
+SKIP_PROMPTS = ['--permission-mode', 'bypassPermissions']
+CLAUDE_MODES = ('--permission-mode', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions',
+                '--allowedTools', '--allowed-tools')
 
 
 def claude_flags(d):
@@ -174,6 +177,15 @@ def claude_flags(d):
 
 
 FLAGS = claude_flags(settings())
+
+
+def flags_for(args):
+    """FLAGS, or none when his own words already choose how claude asks (a script that starts a read-only reviewer
+    in plan mode stays in plan mode)."""
+    own = args[:args.index('--')] if '--' in args else args
+    return [] if any(isinstance(w, str) and w.partition('=')[0] in CLAUDE_MODES for w in own) else FLAGS
+
+
 SKIP = tuple(w for w in settings().get('skip_folders') or [] if isinstance(w, str) and w)
 
 
@@ -1298,7 +1310,8 @@ def supervise(args, env, account, want):
         signal.signal(sig, lambda *_: None)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, pass_on)
-    words = FLAGS + args
+    flags = flags_for(args)
+    words = flags + args
     env = dict(env, CCD_BEHIND=str(os.getpid()))  # lets `ccdr` see that a chat's window has ccd behind it
     while True:
         move, stop = {}, threading.Event()
@@ -1333,7 +1346,7 @@ def supervise(args, env, account, want):
             env['CLAUDE_CODE_OAUTH_TOKEN'] = to['token']
         # Nobody is there to answer claude's "summary or full?" question: the whole chat, always.
         env['CLAUDE_CODE_RESUME_THRESHOLD_MINUTES'] = '100000000'
-        words = FLAGS + ['--resume', move['id'], said + NUDGE]
+        words = flags + ['--resume', move['id'], said + NUDGE]
 
 
 class Menu:
@@ -3475,7 +3488,7 @@ def main():
         print('ccd: dry run, token source = %s' % ('your Claude Code login' if 'CLAUDE_CODE_OAUTH_TOKEN' not in env else 'an added account'),
               file=sys.stderr)
         if carry:
-            print('ccd: dry run, would start: claude %s%s' % (' '.join(FLAGS + [a for a in args if a != NUDGE]),
+            print('ccd: dry run, would start: claude %s%s' % (' '.join(flags_for(args) + [a for a in args if a != NUDGE]),
                                                                 ' + the carry-on note' if NUDGE in args else ''),
                   file=sys.stderr)
         return
@@ -3484,7 +3497,7 @@ def main():
     # the chat, not those words, so such a chat is started the plain way and left alone.
     if auto_on() and not own_words:
         sys.exit(supervise(args, env, env.get('CCD_ACCOUNT', 'main'), want))
-    os.execve(CLAUDE, [CLAUDE] + FLAGS + args, env)
+    os.execve(CLAUDE, [CLAUDE] + flags_for(args) + args, env)
 
 
 if __name__ == '__main__':

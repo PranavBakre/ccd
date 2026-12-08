@@ -491,10 +491,19 @@ class Help(unittest.TestCase):
 
 class Flags(unittest.TestCase):
     def test_chats_start_with_no_permission_prompts_unless_the_settings_say_so(self):
-        self.assertEqual(ccd.claude_flags({}), ['--dangerously-skip-permissions'])
         self.assertEqual(ccd.claude_flags({'claude_args': []}), [])
         self.assertEqual(ccd.claude_flags({'claude_args': ['--model', 'x', 5]}), ['--model', 'x'])
-        self.assertEqual(ccd.claude_flags({'claude_args': 'junk'}), ['--dangerously-skip-permissions'])
+        self.assertEqual(ccd.claude_flags({'claude_args': 'junk'}), ['--permission-mode', 'bypassPermissions'])
+        self.assertEqual(ccd.claude_flags({}), ['--permission-mode', 'bypassPermissions'])
+
+    def test_own_permission_words_replace_the_default(self):
+        with mock.patch.object(ccd, 'FLAGS', ['--permission-mode', 'bypassPermissions']):
+            self.assertEqual(ccd.flags_for(['--model', 'x']), ['--permission-mode', 'bypassPermissions'])
+            for own in (['--permission-mode', 'plan'], ['--permission-mode=plan'], ['--dangerously-skip-permissions'],
+                        ['-p', 'hi', '--allowedTools', 'Read'], ['--allowed-tools=Read']):
+                self.assertEqual(ccd.flags_for(own), [], own)
+            self.assertEqual(ccd.flags_for(['-p', 'x', '--', '--permission-mode', 'plan']),
+                             ['--permission-mode', 'bypassPermissions'])
 
 
 class Update(Clean):
