@@ -1421,6 +1421,13 @@ class Behind(unittest.TestCase):
         self.assertEqual([w for w, _ in starts], [[ccd.CLAUDE, '--dangerously-skip-permissions']])
         self.assertEqual(starts[0][1]['CLAUDE_CODE_OAUTH_TOKEN'], 'tok-team')
 
+    def test_a_moved_chat_keeps_the_permission_words_it_started_with(self):
+        to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
+        code, starts, _, _ = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team'}, None],
+                                       args=['--permission-mode', 'plan'])
+        self.assertEqual([w[1] for w, _ in starts], ['--permission-mode', '--resume'])
+        self.assertNotIn('--dangerously-skip-permissions', starts[1][0])
+
     def test_a_moved_chat_is_reopened_whole_on_the_new_account(self):
         to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
         code, starts, sent, err = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team'}, None])
@@ -1543,6 +1550,12 @@ class WhichWay(unittest.TestCase):
         stay, ex, _ = self.start(auto=True, argv=words)
         stay.assert_not_called()
         self.assertEqual(ex.call_args.args[1], [ccd.CLAUDE, '--dangerously-skip-permissions'] + words)
+
+    def test_own_permission_words_replace_ccds_own(self):
+        words = ['-p', 'review', '--permission-mode', 'plan', '--tools', 'Read']
+        stay, ex, _ = self.start(auto=True, argv=words)
+        stay.assert_not_called()
+        self.assertEqual(ex.call_args.args[1], [ccd.CLAUDE] + words)
 
     def test_switched_off_or_run_by_a_script_it_starts_claude_the_old_way(self):
         stay, ex, _ = self.start(auto=False)

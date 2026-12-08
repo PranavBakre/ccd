@@ -166,8 +166,7 @@ def added():
 
 CLAUDE = find_claude()
 SKIP_PROMPTS = ['--permission-mode', 'bypassPermissions']
-CLAUDE_MODES = ('--permission-mode', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions',
-                '--allowedTools', '--allowed-tools')
+CLAUDE_MODES = ('--permission-mode', '--dangerously-skip-permissions', '--allowedTools', '--allowed-tools')
 
 
 def claude_flags(d):
@@ -180,10 +179,20 @@ FLAGS = claude_flags(settings())
 
 
 def flags_for(args):
-    """FLAGS, or none when his own words already choose how claude asks (a script that starts a read-only reviewer
-    in plan mode stays in plan mode)."""
+    """FLAGS, without their permission words when his own words already choose how claude asks (a script that
+    starts a read-only reviewer in plan mode stays in plan mode)."""
     own = args[:args.index('--')] if '--' in args else args
-    return [] if any(isinstance(w, str) and w.partition('=')[0] in CLAUDE_MODES for w in own) else FLAGS
+    if not any(isinstance(w, str) and w.partition('=')[0] in CLAUDE_MODES for w in own):
+        return FLAGS
+    out, skip = [], False
+    for w in FLAGS:
+        if skip:
+            skip = False
+        elif w == '--permission-mode':
+            skip = True
+        elif w.partition('=')[0] not in ('--permission-mode', '--dangerously-skip-permissions'):
+            out.append(w)
+    return out
 
 
 SKIP = tuple(w for w in settings().get('skip_folders') or [] if isinstance(w, str) and w)
