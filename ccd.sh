@@ -75,7 +75,7 @@ claude (`ccd --model x`) is never watched: claude is then started the plain way,
 
 Chats start with permission prompts off (claude --permission-mode bypassPermissions), so a carried-over chat never
 sits waiting on a question nobody is there to answer. Words of your own that choose how claude asks (--permission-mode,
---dangerously-skip-permissions, --allowedTools) replace that for the chat.
+--dangerously-skip-permissions) replace that for the chat.
 Scripts: `ccd -p ...` started by a script is never watched. Set CCD_SKIP (empty the first time) and ccd says which
 account it picked (`ccd-account=<key>` on stderr); if that call stops at a limit, start it again with CCD_SKIP=<key>
 (comma-separated as they add up): those accounts are passed over (never even checked). With CCD_SKIP set ccd never
@@ -166,7 +166,7 @@ def added():
 
 CLAUDE = find_claude()
 SKIP_PROMPTS = ['--permission-mode', 'bypassPermissions']
-CLAUDE_MODES = ('--permission-mode', '--dangerously-skip-permissions', '--allowedTools', '--allowed-tools')
+CLAUDE_MODES = ('--permission-mode', '--dangerously-skip-permissions')
 
 
 def claude_flags(d):

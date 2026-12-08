@@ -500,8 +500,10 @@ class Flags(unittest.TestCase):
         with mock.patch.object(ccd, 'FLAGS', ['--permission-mode', 'bypassPermissions']):
             self.assertEqual(ccd.flags_for(['--model', 'x']), ['--permission-mode', 'bypassPermissions'])
             for own in (['--permission-mode', 'plan'], ['--permission-mode=plan'], ['--dangerously-skip-permissions'],
-                        ['-p', 'hi', '--allowedTools', 'Read'], ['--allowed-tools=Read']):
+                        ['--dangerously-skip-permissions=true']):
                 self.assertEqual(ccd.flags_for(own), [], own)
+            self.assertEqual(ccd.flags_for(['-p', 'hi', '--allowedTools', 'mcp__github__*']),
+                             ['--permission-mode', 'bypassPermissions'])
             self.assertEqual(ccd.flags_for(['-p', 'x', '--', '--permission-mode', 'plan']),
                              ['--permission-mode', 'bypassPermissions'])
             self.assertEqual(ccd.flags_for(['--allow-dangerously-skip-permissions']),

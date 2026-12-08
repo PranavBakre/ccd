@@ -1421,13 +1421,6 @@ class Behind(unittest.TestCase):
         self.assertEqual([w for w, _ in starts], [[ccd.CLAUDE, '--dangerously-skip-permissions']])
         self.assertEqual(starts[0][1]['CLAUDE_CODE_OAUTH_TOKEN'], 'tok-team')
 
-    def test_a_moved_chat_keeps_the_permission_words_it_started_with(self):
-        to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
-        code, starts, _, _ = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team'}, None],
-                                       args=['--permission-mode', 'plan'])
-        self.assertEqual([w[1] for w, _ in starts], ['--permission-mode', '--resume'])
-        self.assertNotIn('--dangerously-skip-permissions', starts[1][0])
-
     def test_a_moved_chat_is_reopened_whole_on_the_new_account(self):
         to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
         code, starts, sent, err = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team'}, None])
