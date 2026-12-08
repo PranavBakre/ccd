@@ -49,10 +49,10 @@ mkdir -p "$SHARE"
   cat <<'CCD_PROGRAM_END'
 """ccd = Claude Code, dangerously (every chat starts as claude --dangerously-skip-permissions).
 
-ccd: start Claude Code on whichever of your Claude accounts would otherwise waste room first, and carry a chat over to
-another of your accounts by itself when the one it is on runs out.
+ccd: spread your Claude Code chats over your Claude accounts, more on the ones that would otherwise waste room, and
+carry a chat over to another of your accounts by itself when the one it is on runs out.
 
-  ccd             start a chat on the account whose week resets soonest (so no room goes to waste)
+  ccd             start a chat on one of your accounts: spread over them, more on one that resets sooner
   ccdm            choose the account from a list first (m = manual)
   ccdr            reopen a chat on another account, e.g. one that stopped at its limit (r = resume)
   ccd add         add another of your accounts
@@ -87,7 +87,7 @@ import math, time, tty
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.4.3'
+VERSION = '1.5.0'
 API = 'https://api.anthropic.com/v1/messages'
 PING = json.dumps({'model': 'claude-haiku-5-5', 'max_tokens': 1,
                    'system': "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -396,12 +396,19 @@ def room(a):
     return 1 - max(a['five'], a['week'])
 
 
-# Which account a chat goes to (5 Dec 2026). Room is wasted when an account's week resets with room still on it, so
-# the account whose week resets soonest goes first, as long as it has enough left. Each account counts as a size in
-# tokens (an estimate, only to weigh plans against each other): $200 = 100,000, $100 = 50,000.
+# Which account a chat goes to (8 Dec 2026). Room is wasted when an account's week resets with room still on it, but
+# sending every chat to the account that resets soonest piles them all on one account until it is empty. So chats are
+# split: each goes to an account by chance, in proportion to how fast that account has to be used for nothing to be
+# left over (tokens left of its week / hours until its week resets), so one that resets sooner or has more left gets
+# more. Nearer its reset an account's part is stepped up again: twice inside 48 hours, four times inside 24, eight
+# times inside 12 (NEAR). No account ever takes every chat, so two accounts in their last day both get chats. The
+# 5-hour limit is no part of the weight; it only keeps a chat off an account that is full right now. Each account
+# counts as a size in tokens (an estimate, only to weigh plans against each other): $200 = 100,000, $100 = 50,000.
 SIZE = {100: 50_000}
 START_FLOOR = 2_000  # a new chat: an account with less than this left is passed over, unless every account is that low
 MOVE_FLOOR = 5_000   # a chat carried over from another account re-reads itself there: it needs a little more
+NEAR = ((12, 8), (24, 4), (48, 2))  # hours to the weekly reset -> times the account's part of the chats
+WEEK_HOURS = 168.0
 
 
 def tokens_left(a):
@@ -409,22 +416,45 @@ def tokens_left(a):
     return 0 if a.get('unchecked') else round(SIZE.get(a.get('plan'), 100_000) * room(a))
 
 
-def soonest(a):
-    """Sort key, biggest first: a week that resets sooner, then more tokens left. A week not started yet (no reset
-    time) loses none of its room by waiting, so it comes after every week that is running; a login not checked last."""
-    if a.get('unchecked'):
-        return (0, 0, 0)
+def hours_left(a, now=None):
+    """Hours until the account's week resets, never under one. A week not started yet (no reset time) has a whole
+    week ahead of it."""
     reset = a.get('week_reset') or 0
-    return (2, -reset, tokens_left(a)) if reset else (1, 0, tokens_left(a))  # no clock: equal resets tie exactly
+    return max((reset - (now or time.time())) / 3600, 1.0) if reset else WEEK_HOURS
 
 
-def best(ok, floor=START_FLOOR):
-    """The account a chat goes to, of these (all answered, none at its limit), or None. For a new chat, if none has
-    `floor` tokens left: the checked one with the most left, then a login not checked. A chat carried over
-    (floor=MOVE_FLOOR) goes nowhere rather than onto an account that low or not checked."""
-    enough = [a for a in ok if tokens_left(a) >= floor]
+def share(a, now=None):
+    """How much of the new chats an account gets, against the others: the tokens of its week it must lose each hour
+    to be empty at its weekly reset, stepped up near the reset (NEAR). The 5-hour limit plays no part here
+    (8 Dec 2026): it only decides, in tokens_left(), whether the account can take a chat right now."""
+    week = 0 if a.get('unchecked') else SIZE.get(a.get('plan'), 100_000) * (1 - a['week'])
+    hours = hours_left(a, now)
+    return week / hours * next((times for within, times in NEAR if hours <= within), 1)
+
+
+def once(accts):
+    """Each real account one time. The keychain login is often one of the added tokens too (same organisation, the
+    same figures and the same weekly reset); listed twice, that account would get twice the chats. Two people in one
+    team have one organisation but each their own week, so their resets differ."""
+    out = []
+    for a in accts:
+        if not any(same_account(a, r) and abs((a.get('week_reset') or 0) - (r.get('week_reset') or 0)) < 60 for r in out):
+            out.append(a)
+    return out
+
+
+def best(ok, floor=START_FLOOR, chance=random):
+    """The account a chat goes to, of these (all answered, none at its limit), or None: by chance, each in
+    proportion to its share. `chance=None`: no chance, the one with the biggest share (the row a list marks must not
+    jump about). For a new chat, if none has `floor` tokens left: the checked one with the most left, then a login
+    not checked. A chat carried over (floor=MOVE_FLOOR) goes nowhere rather than onto an account that low or not
+    checked."""
+    enough = once([a for a in ok if tokens_left(a) >= floor])
     if enough:
-        return max(enough, key=soonest)
+        now = time.time()  # one clock for all of them: equal accounts tie exactly, and the first listed is marked
+        if chance is None:
+            return max(enough, key=lambda a: share(a, now))
+        return chance.choices(enough, [share(a, now) for a in enough])[0]
     if floor > START_FLOOR:
         return None
     checked = [a for a in ok if not a.get('unchecked')]
@@ -529,11 +559,11 @@ def bar(used, width):
 
 
 def marked(rws, who='ccd', only=None):
-    """The row the list marks and opens on: the one ccd would pick; for Codex (cx) still the one with most room.
+    """The row the list marks and opens on: the one ccd is likeliest to pick; for Codex (cx) the one with most room.
     `only`: the accounts a chat may go to (ccdr, cxr: not back onto the one it stopped on), when any is listed."""
     free = [r for r in rws if not r['blocked']]
     free = [r for r in free if r['key'] in only] or free if only else free
-    return best(free) if who == 'ccd' else max(free, key=room, default=None)
+    return best(free, chance=None) if who == 'ccd' else max(free, key=room, default=None)
 
 
 def frame(rws, at, cols, lines, who='ccd', only=None):

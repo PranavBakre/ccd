@@ -1,7 +1,7 @@
 """Tests for ccd: the plan filter (`ccd 200`), choosing by hand (`ccdm`), carrying a chat over to another account
 (`ccdr`), the automatic move, and adding/removing accounts. No network, no real tokens, never starts claude.
 Run: python3 -I tests/test_ccd.py"""
-import io, json, os, re, signal, sys, tempfile, time, unittest
+import io, json, os, random, re, signal, sys, tempfile, time, unittest
 from contextlib import redirect_stderr
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -15,6 +15,18 @@ ccd = module_from_spec(spec_from_loader('ccd', _loader))
 _loader.exec_module(ccd)  # load_module() is gone from Python 3.15
 ccd.CLAUDE = os.path.join(os.environ['CCD_HOME'], 'no-such-claude')  # never the real claude, whatever slips through
 ccd.FLAGS = ['--dangerously-skip-permissions']  # what most of these tests were written with (a setting, off by default)
+
+
+def setUpModule():
+    # chats are split between accounts by chance (tests/test_pick.py); the tests here are about everything else, so
+    # in this file a chat always goes to the account with the most left (they tell accounts apart by 5-hour use)
+    global _no_chance
+    _no_chance = mock.patch.object(ccd.random, 'choices', lambda some, weights: [max(some, key=ccd.tokens_left)])
+    _no_chance.start()
+
+
+def tearDownModule():
+    _no_chance.stop()
 
 
 def acct(key, plan, five=0.0, week=0.0, blocked=False, reachable=True):
@@ -90,6 +102,22 @@ class ScriptSkip(unittest.TestCase):
         call, code, err = self.run_skip('team100')
         self.assertEqual(picked(call), 'b200')
         self.assertIn('ccd-account=b200', err)
+
+    def test_first_pick_then_a_start_with_the_others_skipped_lands_on_the_same_account(self):
+        # how Alfred and the WhatsApp assistant start a chat (a dry pick, then the real start with every other account
+        # in CCD_SKIP). Chats are split by chance now, so only the skip keeps the two on the same account.
+        mix = lambda: [acct('a', 200, week=0.2), acct('b', 200, week=0.3), acct('c', 100, week=0.1)]
+        seen = set()
+        for n in range(40):
+            with mock.patch.object(ccd.random, 'choices', random.Random(n).choices):  # real chance, not this file's fixed pick
+                call, code, err = self.run_skip('', mix())
+                key = re.search(r'ccd-account=(\S+)', err).group(1)
+                self.assertEqual(picked(call), key)
+                call, code, err = self.run_skip(','.join(k for k in 'abc' if k != key), mix())
+            self.assertEqual(picked(call), key)
+            self.assertIn('ccd-account=' + key, err)
+            seen.add(key)
+        self.assertEqual(seen, {'a', 'b', 'c'})  # the first picks really do differ
 
     def test_retry_skips_every_listed_account(self):
         call, code, err = self.run_skip('team100, b200')
