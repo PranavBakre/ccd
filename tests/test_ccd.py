@@ -1544,6 +1544,12 @@ class WhichWay(unittest.TestCase):
         stay.assert_not_called()
         self.assertEqual(ex.call_args.args[1], [ccd.CLAUDE, '--dangerously-skip-permissions'] + words)
 
+    def test_own_permission_words_replace_ccds_own(self):
+        words = ['-p', 'review', '--permission-mode', 'plan', '--tools', 'Read']
+        stay, ex, _ = self.start(auto=True, argv=words)
+        stay.assert_not_called()
+        self.assertEqual(ex.call_args.args[1], [ccd.CLAUDE] + words)
+
     def test_switched_off_or_run_by_a_script_it_starts_claude_the_old_way(self):
         stay, ex, _ = self.start(auto=False)
         stay.assert_not_called()

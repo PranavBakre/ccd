@@ -10,7 +10,7 @@ curl -fsSL https://raw.githubusercontent.com/udayanwalvekar/ccd/main/ccd.sh | ba
 
 ccd does three main things:
 
-1. **It always starts Claude Code in dangerously mode.** No permission prompts. Claude doesn't stop to ask you before it runs a command or changes a file.
+1. **It always starts Claude Code in dangerously mode** (`--permission-mode bypassPermissions`). No permission prompts. Claude doesn't stop to ask you before it runs a command or changes a file.
 2. **You can add all your Claude subscriptions.** You never have to worry about swapping tokens by hand again. ccd spreads your chats over them, with more going to the accounts whose weekly limit resets sooner, so usage that would otherwise expire unused gets used (see below).
 3. **When one account runs out, ccd moves your chat to another one by itself.** You don't start a new chat. Claude still has the whole conversation, in the same window.
 
@@ -34,7 +34,7 @@ It also gives you a bunch of customisations, listed below.
 
 Usage is wasted when an account's week resets with usage still left on it. But sending every chat to the account that resets soonest piles them all on one account until it is empty. So ccd splits your chats: each one goes to an account by chance, in proportion to how fast that account has to be used for nothing to be left over (what it has left of its week, divided by the hours until its week resets; the 5-hour limit only keeps a chat off an account that is full right now). An account that resets sooner, or has more left, gets more chats. So an account's chance grows as its reset gets nearer, and it is stepped up again near the end: twice as many chats inside the last 48 hours of its week, four times inside the last 24, eight times inside the last 12. No account ever takes every chat, so two accounts in their last day both get chats. To weigh accounts against each other, each counts as a size: $200 plan = 100,000 tokens, $100 plan = 50,000 (an estimate). An account with less than 2,000 left is passed over, unless every account is that low; then the one with the most left. A chat moving off a full account needs 5,000 left on the next one. An account whose week hasn't started yet counts as a full week away. In `ccdm`, "ccd's pick" marks the account a chat is likeliest to go to. Every pick is written to `~/.config/ccd/picks.log`.
 
-Anything else you type goes straight to Claude Code, like `ccd --model opus` (except `--help` and `--version`, which ccd answers itself). A chat started that way won't move by itself.
+Anything else you type goes straight to Claude Code, like `ccd --model opus` (except `--help` and `--version`, which ccd answers itself). A chat started that way won't move by itself. If your own words choose how Claude asks (`--permission-mode plan`), ccd leaves its permission mode out of that chat.
 
 Want the permission prompts back? Open `~/.config/ccd/config.json` and add this line next to what's already there. Don't replace the file: your accounts are in it.
 

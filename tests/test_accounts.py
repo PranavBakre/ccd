@@ -491,10 +491,26 @@ class Help(unittest.TestCase):
 
 class Flags(unittest.TestCase):
     def test_chats_start_with_no_permission_prompts_unless_the_settings_say_so(self):
-        self.assertEqual(ccd.claude_flags({}), ['--dangerously-skip-permissions'])
         self.assertEqual(ccd.claude_flags({'claude_args': []}), [])
         self.assertEqual(ccd.claude_flags({'claude_args': ['--model', 'x', 5]}), ['--model', 'x'])
-        self.assertEqual(ccd.claude_flags({'claude_args': 'junk'}), ['--dangerously-skip-permissions'])
+        self.assertEqual(ccd.claude_flags({'claude_args': 'junk'}), ['--permission-mode', 'bypassPermissions'])
+        self.assertEqual(ccd.claude_flags({}), ['--permission-mode', 'bypassPermissions'])
+
+    def test_own_permission_words_replace_the_default(self):
+        with mock.patch.object(ccd, 'FLAGS', ['--permission-mode', 'bypassPermissions']):
+            self.assertEqual(ccd.flags_for(['--model', 'x']), ['--permission-mode', 'bypassPermissions'])
+            for own in (['--permission-mode', 'plan'], ['--permission-mode=plan'], ['--dangerously-skip-permissions'],
+                        ['--dangerously-skip-permissions=true']):
+                self.assertEqual(ccd.flags_for(own), [], own)
+            self.assertEqual(ccd.flags_for(['-p', 'hi', '--allowedTools', 'mcp__github__*']),
+                             ['--permission-mode', 'bypassPermissions'])
+            self.assertEqual(ccd.flags_for(['-p', 'x', '--', '--permission-mode', 'plan']),
+                             ['--permission-mode', 'bypassPermissions'])
+            self.assertEqual(ccd.flags_for(['--allow-dangerously-skip-permissions']),
+                             ['--permission-mode', 'bypassPermissions'])
+        with mock.patch.object(ccd, 'FLAGS', ['--model', 'opus', '--permission-mode', 'bypassPermissions',
+                                              '--dangerously-skip-permissions', '--permission-mode=auto']):
+            self.assertEqual(ccd.flags_for(['--permission-mode', 'plan']), ['--model', 'opus'])
 
 
 class Update(Clean):
