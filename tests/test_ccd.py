@@ -1434,6 +1434,15 @@ class Behind(unittest.TestCase):
         self.assertGreater(int(env['CLAUDE_CODE_RESUME_THRESHOLD_MINUTES']), 10 ** 6)  # nobody is there to answer a question
         self.assertIn('Ultra', err)
 
+    def test_a_chat_resumed_with_a_first_message_is_reopened_by_its_id_without_that_message(self):
+        to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
+        args = ['--resume', 'chat-1', 'Ghostty was restarted. Carry on.']
+        _, starts, _, _ = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team'}, None], args=args)
+        self.assertEqual(starts[0][0], [ccd.CLAUDE, '--dangerously-skip-permissions'] + args)
+        words = starts[1][0]
+        self.assertEqual((words[:4], len(words)), ([ccd.CLAUDE, '--dangerously-skip-permissions', '--resume', 'chat-1'], 5))
+        self.assertTrue(words[4].endswith(ccd.NUDGE))
+
     def test_a_move_off_a_switched_off_account_says_that_not_limit(self):
         to = {'key': 'ultra', 'label': 'Ultra', 'token': 'tok-ultra', 'five': 0.2, 'week': 0.3}
         _, starts, _, err = self.stay([signal.SIGTERM, 0], moves=[{'id': 'chat-1', 'to': to, 'old': 'team', 'why': 'off'},
