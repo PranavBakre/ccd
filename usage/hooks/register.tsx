@@ -347,14 +347,13 @@ export const register: Register = on => {
   on('command.run', { command: 'usage' }, async ($, e, next) => {
     let opened = false
     try {
-      if (!turning.size) return { text: asText(await collect($)) }
-      // While a turn runs, a command's text goes only to the model, so nothing would show: like the built-in,
-      // open a panel over the prompt instead (Esc closes it), and leave the transcript and the model out of it.
       await $.state.set(SHOWN, '')
       opened = true // from here on a failure closes it: an open that isn't placed still waits, undrawn
       if (!(await $.ui.open({ id: PANE, title: 'Claude usage', focus: true, closeOnEscape: true })).isPlaced) {
         await $.ui.close({ id: PANE }).catch(() => undefined)
-        return next(e)
+        opened = false
+        // Mid-turn a command's text goes only to the model, so nothing would show.
+        return turning.size ? next(e) : { text: asText(await collect($)) }
       }
       await $.state.set(SHOWN, asText(await collect($)))
       return {}

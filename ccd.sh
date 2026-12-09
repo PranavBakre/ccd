@@ -111,7 +111,7 @@ import math, time, tty
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = '1.5.2'
+VERSION = '1.5.3'
 API = 'https://api.anthropic.com/v1/messages'
 PING = json.dumps({'model': 'claude-haiku-5-5', 'max_tokens': 1,
                    'system': "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -3528,7 +3528,7 @@ mkdir -p "${PLUGIN}.new/.claude-plugin" "${PLUGIN}.new/usage/.claude-plugin" "${
 printf '%s\n' '{ "name": "ccd", "owner": { "name": "ccd" }, "plugins": [ { "name": "usage", "source": "./usage", "description": "/usage: every account ccd knows, with its 5-hour and weekly limits" } ] }' \
   > "${PLUGIN}.new/.claude-plugin/marketplace.json"
 cat > "${PLUGIN}.new/usage/.claude-plugin/plugin.json" <<'CCD_FILE_END'
-{"name": "usage", "version": "1.1.0", "description": "/usage: the 5-hour and weekly limits of every account ccd knows, as bars", "network": {"hosts": ["api.anthropic.com"]}, "types": "./types/index.d.ts"}
+{"name": "usage", "version": "1.2.0", "description": "/usage: the 5-hour and weekly limits of every account ccd knows, as bars", "network": {"hosts": ["api.anthropic.com"]}, "types": "./types/index.d.ts"}
 CCD_FILE_END
 cat > "${PLUGIN}.new/usage/hooks/hooks.json" <<'CCD_FILE_END'
 { "modules": ["./register.tsx"] }
@@ -3883,14 +3883,13 @@ export const register: Register = on => {
   on('command.run', { command: 'usage' }, async ($, e, next) => {
     let opened = false
     try {
-      if (!turning.size) return { text: asText(await collect($)) }
-      // While a turn runs, a command's text goes only to the model, so nothing would show: like the built-in,
-      // open a panel over the prompt instead (Esc closes it), and leave the transcript and the model out of it.
       await $.state.set(SHOWN, '')
       opened = true // from here on a failure closes it: an open that isn't placed still waits, undrawn
       if (!(await $.ui.open({ id: PANE, title: 'Claude usage', focus: true, closeOnEscape: true })).isPlaced) {
         await $.ui.close({ id: PANE }).catch(() => undefined)
-        return next(e)
+        opened = false
+        // Mid-turn a command's text goes only to the model, so nothing would show.
+        return turning.size ? next(e) : { text: asText(await collect($)) }
       }
       await $.state.set(SHOWN, asText(await collect($)))
       return {}
