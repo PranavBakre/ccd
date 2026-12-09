@@ -186,7 +186,9 @@ test('/usage opens the panel while Claude is idle too, before and after a turn',
 })
 
 test('/usage with no room for a panel prints its card once the turn has ended, not when a helper has', async ($, on) => {
-  noRoom(on)
+  const closed: unknown[] = []
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no-surface' } }))
+  on('ui.close', (_, e) => { closed.push(e); return { value: undefined } })
   on('turn.start', () => ({ turnId: 't1' }))
   on('turn.complete', () => ({ text: 'done' }))
   on('process.run', () => ran(JSON.stringify({ ...ACCOUNTS, main: { key: 'main', label: 'Your Claude Code login', five: 0.1 } })))
@@ -197,4 +199,15 @@ test('/usage with no room for a panel prints its card once the turn has ended, n
   expect((await $.command.run(USAGE)).text).toBe('BUILT-IN') // a helper's end is not the turn's end
   await $.turn.complete({ answer: '', durationMs: 9, isAborted: true, turnId: 't1', reason: 'aborted' })
   expect((await $.command.run(USAGE)).text).toContain('Claude usage')
+  expect(closed).toHaveLength(2) // each unplaced panel is closed, not left waiting undrawn
+})
+
+test('/usage closes its panel and hands over to the built-in when the check fails after it opened', async ($, on) => {
+  const closed: unknown[] = []
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.close', (_, e) => { closed.push(e); return { value: undefined } })
+  on('process.run', () => { throw new Error('no shell') })
+  on('command.run', () => ({ text: 'BUILT-IN' }))
+  expect((await $.command.run(USAGE)).text).toBe('BUILT-IN')
+  expect(closed).toMatchObject([{ id: 'usage' }])
 })

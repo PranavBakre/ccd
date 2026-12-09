@@ -3883,14 +3883,12 @@ export const register: Register = on => {
   on('command.run', { command: 'usage' }, async ($, e, next) => {
     let opened = false
     try {
-      // Always a panel (docked beside the transcript in fullscreen, else over the prompt; Esc closes it), idle or
-      // mid-turn, and the transcript and the model are left out of it.
       await $.state.set(SHOWN, '')
       opened = true // from here on a failure closes it: an open that isn't placed still waits, undrawn
       if (!(await $.ui.open({ id: PANE, title: 'Claude usage', focus: true, closeOnEscape: true })).isPlaced) {
         await $.ui.close({ id: PANE }).catch(() => undefined)
         opened = false
-        // While a turn runs, a command's text goes only to the model, so nothing would show: the built-in instead.
+        // Mid-turn a command's text goes only to the model, so nothing would show.
         return turning.size ? next(e) : { text: asText(await collect($)) }
       }
       await $.state.set(SHOWN, asText(await collect($)))
